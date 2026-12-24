@@ -1,0 +1,2 @@
+numpy>=2.2
+array-type @ git+https://github.com/ry-yoshida-dev/ArrayType.git
