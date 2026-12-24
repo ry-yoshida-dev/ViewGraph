@@ -14,4 +14,6 @@ Graphs of images linked by feature matches, and the tracks of keypoints that the
 | [track_builder.py](track_builder.py) | `TrackBuilder`: joins matches into tracks |
 | [inconsistent_track_policy.py](inconsistent_track_policy.py) | `InconsistentTrackPolicy`: handling of tracks with two keypoints in one image |
 | [undirected_graph.py](undirected_graph.py) | `UndirectedGraph`: vectorized connected components and Borůvka spanning forests |
+| [adjacency.py](adjacency.py) | `Adjacency`: neighbors of every node in compressed sparse row form |
+| [radix_sort.py](radix_sort.py) | Stable linear-time argsort of bounded non-negative integer keys |
 | [py.typed](py.typed) | Marker declaring the package as typed for static analysers |

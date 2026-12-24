@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import cast
 
 import numpy as np
 import numpy.typing as npt
 from array_type import BoolArray, IntegerArray
 
+from .adjacency import Adjacency
 from .image_pair import ImagePair
 from .undirected_graph import UndirectedGraph
 
@@ -123,6 +125,9 @@ class ViewGraph[G]:
         """
         Return the images paired with ``image``, in ascending order.
 
+        The adjacency of all images is built once, in linear time, on the first
+        call; each call then returns a read-only int64 view.
+
         Raises
         ------
         IndexError
@@ -132,11 +137,7 @@ class ViewGraph[G]:
             raise IndexError(
                 f"Invalid image {image}: must lie in [0, {self.image_count})."
             )
-        images = self.image_pairs
-        is_first = np.equal(images[:, 0], image)
-        is_second = np.equal(images[:, 1], image)
-        others = np.concatenate([images[is_first, 1], images[is_second, 0]])
-        return np.sort(others)
+        return self._adjacency.of(image)
 
     def component_labels(self) -> IntegerArray:
         """
@@ -222,8 +223,12 @@ class ViewGraph[G]:
             If an image is outside ``[0, N)``.
         """
         kept = UndirectedGraph.index_array(images, self.image_count, "images")
-        is_inside = np.isin(self.image_pairs, kept.ravel())
-        return self._with_pairs(np.flatnonzero(np.all(is_inside, axis=1)))
+        is_kept_image: BoolArray = np.zeros(self.image_count, dtype=np.bool_)
+        is_kept_image[kept] = True
+        is_inside = is_kept_image[self.image_pairs]
+        return self._with_pairs(
+            np.flatnonzero(np.logical_and(is_inside[:, 0], is_inside[:, 1]))
+        )
 
     def maximum_spanning_forest(
         self, weights: npt.ArrayLike | None = None
@@ -250,6 +255,10 @@ class ViewGraph[G]:
         """
         values = self.match_counts if weights is None else weights
         return self._with_pairs(self._graph().maximum_spanning_forest(values))
+
+    @cached_property
+    def _adjacency(self) -> Adjacency:
+        return Adjacency.from_edges(self.image_count, self.image_pairs)
 
     def _graph(self) -> UndirectedGraph:
         return UndirectedGraph(self.image_count, self.image_pairs)

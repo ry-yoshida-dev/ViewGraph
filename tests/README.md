@@ -13,4 +13,4 @@ Pytest suite for the `view_graph` package. Synthetic scenes have images that see
 | [test_view_graph.py](test_view_graph.py) | Lookup, neighbors, components, filtering, spanning forests, and validation |
 | [test_tracks.py](test_tracks.py) | Sorting, observations, lookups, filtering, and validation of tracks |
 | [test_track_builder.py](test_track_builder.py) | Recovery of the points, chains of matches, minimum length, and inconsistency policies |
-| [test_undirected_graph.py](test_undirected_graph.py) | Components against breadth-first search and forests against Kruskal's method |
+| [test_undirected_graph.py](test_undirected_graph.py) | Components against breadth-first search, forests against Kruskal's method, and adjacency |

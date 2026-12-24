@@ -39,7 +39,7 @@ def breadth_first_labels(graph: UndirectedGraph) -> IntegerArray:
     return labels
 
 
-def kruskal_weight(graph: UndirectedGraph, weights: FloatArray) -> float:
+def kruskal_edges(graph: UndirectedGraph, weights: FloatArray) -> list[int]:
     parents = list(range(graph.node_count))
 
     def root(node: int) -> int:
@@ -48,21 +48,38 @@ def kruskal_weight(graph: UndirectedGraph, weights: FloatArray) -> float:
             node = parents[node]
         return node
 
-    total = 0.0
+    selected: list[int] = []
     edges = cast(list[list[int]], graph.edges.tolist())
     values = cast(list[float], weights.tolist())
+    # sorted is stable, so ties go to the earlier edge.
     for index in sorted(range(graph.edge_count), key=lambda edge: -values[edge]):
         first, second = root(edges[index][0]), root(edges[index][1])
         if first != second:
             parents[max(first, second)] = min(first, second)
-            total += values[index]
-    return total
+            selected.append(index)
+    return sorted(selected)
+
+
+def kruskal_weight(graph: UndirectedGraph, weights: FloatArray) -> float:
+    return math.fsum(cast(list[float], weights[kruskal_edges(graph, weights)].tolist()))
 
 
 @pytest.mark.parametrize("seed", range(5))
 def test_component_labels_match_breadth_first_search(seed: int) -> None:
     graph = random_graph(seed, node_count=300, edge_count=220)
     np.testing.assert_array_equal(graph.component_labels(), breadth_first_labels(graph))
+
+
+@pytest.mark.parametrize(
+    ("node_count", "edge_count"), [(2000, 600), (2000, 1900), (2000, 8000)]
+)
+def test_component_labels_match_breadth_first_search_at_any_density(
+    node_count: int, edge_count: int
+) -> None:
+    graph = random_graph(7, node_count, edge_count)
+    labels = graph.component_labels()
+    assert labels.dtype == np.int32
+    np.testing.assert_array_equal(labels, breadth_first_labels(graph))
 
 
 def test_component_labels_follow_a_long_path() -> None:
@@ -85,6 +102,37 @@ def test_spanning_forest_has_maximum_weight(seed: int) -> None:
     assert math.fsum(cast(list[float], weights[selected].tolist())) == kruskal_weight(
         graph, weights
     )
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_spanning_forest_matches_kruskal_exactly(seed: int) -> None:
+    graph = random_graph(seed, node_count=400, edge_count=1500)
+    # Few distinct weights force many ties, which must go to the earlier edge.
+    weights = np.random.default_rng(seed + 200).integers(0, 4, 1500).astype(float)
+    np.testing.assert_array_equal(
+        graph.maximum_spanning_forest(weights), kruskal_edges(graph, weights)
+    )
+
+
+def test_spanning_forest_along_a_path_of_rising_weights() -> None:
+    # Each component's best edge leads to the next component: long chains of
+    # choices must contract in one round.
+    edges = np.stack([np.arange(999), np.arange(1, 1000)], axis=1)
+    graph = UndirectedGraph(1000, edges)
+    np.testing.assert_array_equal(
+        graph.maximum_spanning_forest(np.arange(999.0)), np.arange(999)
+    )
+
+
+def test_adjacency_lists_sorted_neighbors() -> None:
+    graph = UndirectedGraph(5, np.array([[3, 1], [0, 3], [1, 1], [3, 2], [0, 3]]))
+    adjacency = graph.adjacency()
+    np.testing.assert_array_equal(adjacency.offsets, [0, 2, 3, 4, 8, 8])
+    np.testing.assert_array_equal(adjacency.of(3), [0, 0, 1, 2])
+    np.testing.assert_array_equal(adjacency.of(1), [3])
+    assert adjacency.of(4).shape == (0,)
+    with pytest.raises(IndexError):
+        _ = adjacency.of(5)
 
 
 def test_spanning_forest_breaks_ties_by_edge_order() -> None:
