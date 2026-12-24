@@ -4,7 +4,13 @@ import numpy as np
 import pytest
 from array_type import BoolArray, IntegerArray
 
-from view_graph import ImagePair, InconsistentTrackPolicy, TrackBuilder, ViewGraph
+from view_graph import (
+    ImagePair,
+    InconsistentTrackPolicy,
+    MatchOrder,
+    TrackBuilder,
+    ViewGraph,
+)
 from view_graph.undirected_graph import UndirectedGraph
 
 from .conftest import Scene, random_graph
@@ -194,6 +200,104 @@ def test_inconsistent_tracks_are_kept() -> None:
     tracks = TrackBuilder(inconsistency_policy=policy).build(conflicting_graph())
     np.testing.assert_array_equal(tracks.lengths, [4, 3])
     np.testing.assert_array_equal(tracks.observations(0)[0], [0, 1, 1, 2])
+
+
+def test_inconsistent_tracks_are_split_by_pair_match_count() -> None:
+    builder = TrackBuilder(
+        inconsistency_policy=InconsistentTrackPolicy.SPLIT_TRACK,
+        match_order=MatchOrder.PAIR_MATCH_COUNT,
+    )
+    # The matches of the larger pair merge first and ties go to the earlier
+    # match: (0, 0)-(1, 0) wins over (0, 0)-(1, 1), which then joins (2, 3)
+    # alone. Tracks stay numbered by their smallest (image, keypoint).
+    tracks = builder.build(conflicting_graph())
+    np.testing.assert_array_equal(tracks.lengths, [2, 3, 2])
+    np.testing.assert_array_equal(tracks.observations(0)[1], [0, 0])
+    np.testing.assert_array_equal(tracks.observations(1)[1], [5, 5, 6])
+    np.testing.assert_array_equal(tracks.observations(2)[1], [1, 3])
+
+
+def test_split_follows_match_scores() -> None:
+    builder = TrackBuilder(
+        inconsistency_policy=InconsistentTrackPolicy.SPLIT_TRACK,
+        match_order=MatchOrder.MATCH_SCORE,
+    )
+    graph = ViewGraph(
+        3,
+        [
+            ImagePair(
+                0,
+                1,
+                np.array([[0, 0], [0, 1], [5, 5]]),
+                None,
+                np.array([0.1, 0.9, 0.5]),
+            ),
+            ImagePair(1, 2, np.array([[1, 3], [5, 6]]), None, np.array([0.8, 0.7])),
+        ],
+    )
+    tracks = builder.build(graph)
+    np.testing.assert_array_equal(tracks.lengths, [3, 3])
+    np.testing.assert_array_equal(tracks.observations(0)[1], [0, 1, 3])
+    unscored = ViewGraph(
+        3, [*graph.pairs[:1], ImagePair(1, 2, np.array([[1, 3]]), None)]
+    )
+    with pytest.raises(ValueError, match="pair 1"):
+        _ = builder.build(unscored)
+    assert TrackBuilder().build(unscored).track_count == 1
+
+
+def test_split_by_triangle_support_cuts_the_unconfirmed_match() -> None:
+    # Images 0, 1, 2 see point A as keypoints 0 and point B as keypoints 1; all
+    # matches between them are correct and close triangles. A wrong match from
+    # image 3 joins A and B: keypoint 0 of image 3 matches A in image 0 and B in
+    # image 1, and only its match confirmed by image 2 survives.
+    correct = np.array([[0, 0], [1, 1]])
+    graph = ViewGraph(
+        4,
+        [
+            ImagePair(0, 1, correct, None),
+            ImagePair(0, 2, correct, None),
+            ImagePair(1, 2, correct, None),
+            ImagePair(0, 3, np.array([[0, 0]]), None),
+            ImagePair(2, 3, np.array([[0, 0]]), None),
+            ImagePair(1, 3, np.array([[1, 0]]), None),
+        ],
+    )
+    builder = TrackBuilder(inconsistency_policy=InconsistentTrackPolicy.SPLIT_TRACK)
+    tracks = builder.build(graph)
+    np.testing.assert_array_equal(tracks.observations(0)[0], [0, 1, 2, 3])
+    np.testing.assert_array_equal(tracks.observations(0)[1], [0, 0, 0, 0])
+    np.testing.assert_array_equal(tracks.observations(1)[1], [1, 1, 1])
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_split_tracks_are_consistent_and_keep_more(seed: int) -> None:
+    graph = random_graph(12, 40, 60, keypoint_count=150, seed=seed)
+    split = TrackBuilder(
+        minimum_length=1, inconsistency_policy=InconsistentTrackPolicy.SPLIT_TRACK
+    ).build(graph)
+    kept = TrackBuilder(
+        minimum_length=1, inconsistency_policy=InconsistentTrackPolicy.KEEP
+    ).build(graph)
+    discarded = TrackBuilder(minimum_length=1).build(graph)
+    # No track sees an image twice, and every matched keypoint stays.
+    slots = split.track_indices * graph.image_count + split.image_indices
+    assert len(np.unique(slots)) == split.observation_count
+    assert split.observation_count == kept.observation_count
+    assert split.observation_count > discarded.observation_count
+    # Consistent tracks come out unchanged.
+    found = split.track_indices_of(discarded.image_indices, discarded.keypoint_indices)
+    starts = np.cumsum(discarded.lengths) - discarded.lengths
+    for track, split_track in enumerate(cast(list[int], found[starts].tolist())):
+        np.testing.assert_array_equal(
+            split.observations(split_track), discarded.observations(track)
+        )
+    # Tracks are still numbered by their smallest (image, keypoint).
+    firsts = split.image_indices[np.r_[0, np.cumsum(split.lengths)[:-1]]]
+    keys = (
+        firsts * 1000 + split.keypoint_indices[np.r_[0, np.cumsum(split.lengths)[:-1]]]
+    )
+    assert np.all(np.diff(keys) > 0)
 
 
 def test_graph_without_matches() -> None:

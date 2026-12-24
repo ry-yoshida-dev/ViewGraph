@@ -33,3 +33,15 @@ def test_pair_rejects_invalid_input(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _ = ImagePair(first, second, np.asarray(matches), None)
+
+
+def test_pair_stores_read_only_match_scores() -> None:
+    pair = ImagePair(0, 1, np.array([[0, 3], [1, 4]]), None, np.array([1, 2]))
+    assert pair.match_scores is not None
+    assert pair.match_scores.dtype == np.float64
+    assert not pair.match_scores.flags.writeable
+    assert ImagePair(0, 1, np.array([[0, 3]]), None).match_scores is None
+    with pytest.raises(ValueError, match="shape"):
+        _ = ImagePair(0, 1, np.array([[0, 3]]), None, np.array([1.0, 2.0]))
+    with pytest.raises(ValueError, match="finite"):
+        _ = ImagePair(0, 1, np.array([[0, 3]]), None, np.array([np.inf]))
