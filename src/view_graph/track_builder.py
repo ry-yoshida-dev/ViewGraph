@@ -1,15 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
 
 import numpy as np
 from array_type import BoolArray, IntegerArray
 
 from .inconsistent_track_policy import InconsistentTrackPolicy
+from .keypoint_space import KeypointSpace
+from .track_layout import TrackLayout
 from .tracks import Tracks
 from .undirected_graph import UndirectedGraph
 from .view_graph import ViewGraph
+
+
+def _empty() -> IntegerArray:
+    return np.empty(0, dtype=np.int64)
 
 
 @dataclass(frozen=True)
@@ -50,64 +55,55 @@ class TrackBuilder:
         """
         Build the tracks of ``graph``.
 
+        Keypoints are numbered densely per image, the components are found by
+        hooking and pointer jumping, and one radix sort groups them into tracks:
+        linear time in the number of matches when keypoint indices are dense.
+
         Returns
         -------
         Tracks
-            Tracks numbered in the order of their smallest (image, keypoint).
+            Tracks numbered in the order of the smallest (image, keypoint) among
+            the keypoints joined into them.
         """
-        matches = [pair.matches for pair in graph.pairs]
-        if sum(len(pair_matches) for pair_matches in matches) == 0:
-            return Tracks(*(np.empty(0, dtype=np.int64) for _ in range(3)))
         counts = graph.match_counts
-        images = np.concatenate(
-            [
-                np.repeat(graph.image_pairs[:, 0], counts),
-                np.repeat(graph.image_pairs[:, 1], counts),
-            ]
-        )
-        stacked = np.concatenate(matches)
-        keypoints = np.concatenate([stacked[:, 0], stacked[:, 1]])
-        stride = int(np.max(keypoints)) + 1
-        keys, nodes = np.unique(images * stride + keypoints, return_inverse=True)
-        edges = nodes.reshape(2, -1).T
-        tracks = UndirectedGraph(len(keys), edges).component_labels()
-        node_images = keys // stride
-        node_keypoints = keys % stride
-        is_kept = self._consistent(tracks, node_images, graph.image_count)
-        is_kept &= self._long_enough(tracks, node_images, is_kept, graph.image_count)
-        _, numbers = np.unique(tracks[is_kept], return_inverse=True)
-        return Tracks(
-            node_images[is_kept],
-            node_keypoints[is_kept],
-            cast(IntegerArray, numbers.astype(np.int64)),
-        )
+        if int(np.sum(counts)) == 0:
+            return Tracks(_empty(), _empty(), _empty())
+        image_dtype = UndirectedGraph.index_dtype(graph.image_count)
+        images = np.repeat(graph.image_pairs.astype(image_dtype), counts, axis=0)
+        matches = np.concatenate([pair.matches for pair in graph.pairs])
+        space = KeypointSpace.spanning(images.ravel(), matches.ravel())
+        flat = space.flat_indices(images, matches)
+        nodes, node_flat = space.distinct(flat, UndirectedGraph.index_dtype(flat.size))
+        node_graph = UndirectedGraph(len(node_flat), nodes)
+        node_images = space.images_of(node_flat)
+        layout = TrackLayout.grouping(node_graph.component_labels())
+        layout = layout.selected(self._kept_positions(layout, node_images))
+        return Tracks.from_layout(layout, space, node_flat, node_images)
 
-    def _consistent(
-        self, tracks: IntegerArray, images: IntegerArray, image_count: int
+    def _kept_positions(
+        self, layout: TrackLayout, node_images: IntegerArray
     ) -> BoolArray:
-        _, slots, multiplicities = np.unique(
-            tracks * image_count + images, return_inverse=True, return_counts=True
-        )
-        is_conflicting: BoolArray = np.greater(multiplicities[slots], 1)
+        # Positions run by track, then node, which orders them by image: a track
+        # sees an image twice exactly where two neighbors share track and image.
+        images = node_images[layout.nodes]
+        is_new_image = layout.is_track_start
+        is_new_image[1:] |= np.not_equal(images[1:], images[:-1])
+        is_repeat = np.logical_not(is_new_image)
+        starts = layout.offsets[:-1]
+        is_kept: BoolArray
         match self.inconsistency_policy:
             case InconsistentTrackPolicy.DISCARD_TRACK:
-                is_bad_track = np.zeros(int(np.max(tracks)) + 1, dtype=np.bool_)
-                is_bad_track[tracks[is_conflicting]] = True
-                return np.logical_not(is_bad_track[tracks])
+                is_bad_track: BoolArray = np.logical_or.reduceat(is_repeat, starts)
+                is_kept = np.logical_not(np.repeat(is_bad_track, layout.lengths))
             case InconsistentTrackPolicy.DISCARD_CONFLICTING_OBSERVATIONS:
-                return np.logical_not(is_conflicting)
+                is_conflicting = is_repeat.copy()
+                is_conflicting[:-1] |= is_repeat[1:]
+                is_kept = np.logical_not(is_conflicting)
             case InconsistentTrackPolicy.KEEP:
-                return np.ones(len(tracks), dtype=np.bool_)
-
-    def _long_enough(
-        self,
-        tracks: IntegerArray,
-        images: IntegerArray,
-        is_kept: BoolArray,
-        image_count: int,
-    ) -> BoolArray:
-        slots = np.unique(tracks[is_kept] * image_count + images[is_kept])
-        image_counts = cast(
-            IntegerArray, np.bincount(slots // image_count, minlength=len(tracks))
+                is_kept = np.ones(len(images), dtype=np.bool_)
+        image_counts: IntegerArray = np.add.reduceat(
+            np.logical_and(is_kept, is_new_image), starts
         )
-        return np.greater_equal(image_counts[tracks], self.minimum_length)
+        is_long: BoolArray = np.greater_equal(image_counts, self.minimum_length)
+        is_position_long: BoolArray = np.repeat(is_long, layout.lengths)
+        return np.logical_and(is_kept, is_position_long)

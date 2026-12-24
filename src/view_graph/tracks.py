@@ -7,6 +7,10 @@ import numpy as np
 import numpy.typing as npt
 from array_type import BoolArray, IntegerArray
 
+from .keypoint_space import KeypointSpace
+from .radix_sort import radix_argsort
+from .track_layout import TrackLayout
+
 
 def _empty() -> IntegerArray:
     return np.empty(0, dtype=np.int64)
@@ -17,7 +21,9 @@ class Tracks:
     """
     Keypoints of several images that observe the same scene point.
 
-    Observations are stored sorted by track, then image, then keypoint.
+    Observations are stored sorted by track, then image, then keypoint, as
+    read-only int64 arrays. Construction sorts and indexes them in linear time
+    with radix sorts; lookups of keypoints are binary searches.
 
     Parameters
     ----------
@@ -39,9 +45,13 @@ class Tracks:
     keypoint_indices: IntegerArray
     track_indices: IntegerArray
     _offsets: IntegerArray = field(init=False, repr=False, default_factory=_empty)
+    _space: KeypointSpace = field(
+        init=False,
+        repr=False,
+        default_factory=lambda: KeypointSpace(np.zeros(1, dtype=np.int64)),
+    )
     _keys: IntegerArray = field(init=False, repr=False, default_factory=_empty)
     _key_order: IntegerArray = field(init=False, repr=False, default_factory=_empty)
-    _stride: int = field(init=False, repr=False, default=1)
 
     def __post_init__(self) -> None:
         """Validate and sort the observations, and index them for lookups."""
@@ -57,26 +67,119 @@ class Tracks:
             raise ValueError(
                 "Invalid track indices: every track in [0, T) must have an observation."
             )
-        order = np.lexsort((keypoints, images, tracks))
-        images, keypoints, tracks = images[order], keypoints[order], tracks[order]
-        stride = int(np.max(keypoints)) + 1 if count > 0 else 1
-        keys = images * stride + keypoints
-        key_order = np.argsort(keys, kind="stable")
+        space = KeypointSpace.spanning(images, keypoints)
+        keys = space.flat_indices(images, keypoints)
+        # Sorting by flat index, then stably by track, sorts by (track, image,
+        # keypoint) and yields the lookup order on the way.
+        key_order = radix_argsort(keys, space.size)
         sorted_keys = keys[key_order]
         if np.any(np.equal(sorted_keys[1:], sorted_keys[:-1])):
             raise ValueError(
                 "Invalid observations: a keypoint of an image is observed twice."
             )
-        offsets = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int64)
-        for array in (images, keypoints, tracks, offsets, sorted_keys, key_order):
+        order = radix_argsort(tracks, track_count, key_order)
+        positions = np.empty(count, dtype=np.int64)
+        positions[order] = np.arange(count)
+        offsets = np.zeros(track_count + 1, dtype=np.int64)
+        offsets[1:] = np.cumsum(lengths)
+        self._store(
+            images[order],
+            keypoints[order],
+            tracks[order],
+            offsets,
+            space,
+            sorted_keys,
+            positions[key_order],
+        )
+
+    @classmethod
+    def from_layout(
+        cls,
+        layout: TrackLayout,
+        space: KeypointSpace,
+        node_flat: IntegerArray,
+        node_images: IntegerArray,
+    ) -> Tracks:
+        """
+        Build tracks from keypoints grouped by a layout, in linear time.
+
+        The inputs are trusted, not checked: :class:`TrackBuilder` produces them
+        sorted and valid, so no sort is repeated.
+
+        Parameters
+        ----------
+        layout : TrackLayout
+            Nodes grouped into tracks, each track ascending.
+        space : KeypointSpace
+            Space of the keypoints.
+        node_flat : IntegerArray
+            Ascending distinct flat index of each node, with shape (N,).
+        node_images : IntegerArray
+            Image of each node, with shape (N,).
+        """
+        # Nodes are numbered in flat order, so the observed nodes in ascending
+        # order are the lookup keys, found by scattering instead of sorting.
+        positions = np.full(len(node_flat), -1, dtype=np.int64)
+        positions[layout.nodes] = np.arange(len(layout.nodes))
+        is_observed = np.greater_equal(positions, 0)
+        images = node_images[layout.nodes]
+        return cls._from_sorted(
+            images,
+            node_flat[layout.nodes] - space.offsets[images],
+            layout.track_indices(),
+            layout.offsets,
+            space,
+            node_flat[is_observed],
+            positions[is_observed],
+        )
+
+    @classmethod
+    def _from_sorted(
+        cls,
+        image_indices: IntegerArray,
+        keypoint_indices: IntegerArray,
+        track_indices: IntegerArray,
+        offsets: IntegerArray,
+        space: KeypointSpace,
+        keys: IntegerArray,
+        key_order: IntegerArray,
+    ) -> Tracks:
+        # Trusted construction for data already sorted, indexed, and valid, which
+        # the builder and filters produce in linear time without a second sort.
+        tracks = object.__new__(cls)
+        tracks._store(
+            image_indices,
+            keypoint_indices,
+            track_indices,
+            offsets,
+            space,
+            keys,
+            key_order,
+        )
+        return tracks
+
+    def _store(
+        self,
+        image_indices: IntegerArray,
+        keypoint_indices: IntegerArray,
+        track_indices: IntegerArray,
+        offsets: IntegerArray,
+        space: KeypointSpace,
+        keys: IntegerArray,
+        key_order: IntegerArray,
+    ) -> None:
+        arrays = {
+            "image_indices": image_indices,
+            "keypoint_indices": keypoint_indices,
+            "track_indices": track_indices,
+            "_offsets": offsets,
+            "_keys": keys,
+            "_key_order": key_order,
+        }
+        for name, array in arrays.items():
             array.setflags(write=False)
-        object.__setattr__(self, "image_indices", images)
-        object.__setattr__(self, "keypoint_indices", keypoints)
-        object.__setattr__(self, "track_indices", tracks)
-        object.__setattr__(self, "_offsets", offsets)
-        object.__setattr__(self, "_keys", sorted_keys)
-        object.__setattr__(self, "_key_order", key_order)
-        object.__setattr__(self, "_stride", stride)
+            object.__setattr__(self, name, array)
+        object.__setattr__(self, "_space", space)
 
     @property
     def observation_count(self) -> int:
@@ -119,9 +222,9 @@ class Tracks:
         tuple[IntegerArray, IntegerArray]
             Ascending keypoint indices and the track of each.
         """
-        bounds = np.searchsorted(
-            self._keys, [image * self._stride, (image + 1) * self._stride]
-        )
+        if not 0 <= image < self._space.image_count:
+            return (_empty(), _empty())
+        bounds = np.searchsorted(self._keys, self._space.offsets[image : image + 2])
         start, stop = cast(list[int], bounds.tolist())
         found = self._key_order[start:stop]
         return (self.keypoint_indices[found], self.track_indices[found])
@@ -152,16 +255,15 @@ class Tracks:
             self._indices(keypoint_indices, "keypoint indices"),
         )
         result = np.full(images.shape, -1, dtype=np.int64)
-        is_candidate = np.less(keypoints, self._stride)
-        keys = images[is_candidate] * self._stride + keypoints[is_candidate]
-        positions = np.minimum(
-            np.searchsorted(self._keys, keys), max(len(self._keys) - 1, 0)
-        )
-        if len(self._keys) > 0:
-            is_found = np.equal(self._keys[positions], keys)
-            found = np.full(len(keys), -1, dtype=np.int64)
-            found[is_found] = self.track_indices[self._key_order[positions[is_found]]]
-            result[is_candidate] = found
+        is_candidate = self._space.contains(images, keypoints)
+        if len(self._keys) == 0 or not np.any(is_candidate):
+            return result
+        keys = self._space.flat_indices(images[is_candidate], keypoints[is_candidate])
+        positions = np.minimum(np.searchsorted(self._keys, keys), len(self._keys) - 1)
+        is_found = np.equal(self._keys[positions], keys)
+        found = np.full(len(keys), -1, dtype=np.int64)
+        found[is_found] = self.track_indices[self._key_order[positions[is_found]]]
+        result[is_candidate] = found
         return result
 
     def filtered(self, is_kept: npt.ArrayLike) -> Tracks:
@@ -187,12 +289,20 @@ class Tracks:
             raise ValueError(
                 f"Invalid mask: must be boolean with shape ({self.track_count},), got {mask.dtype} with shape {mask.shape}."
             )
-        numbers = np.cumsum(mask) - 1
         is_observation_kept = mask[self.track_indices]
-        return Tracks(
+        numbers = np.cumsum(mask) - 1
+        positions = np.cumsum(is_observation_kept) - 1
+        is_key_kept = is_observation_kept[self._key_order]
+        offsets = np.zeros(int(np.count_nonzero(mask)) + 1, dtype=np.int64)
+        offsets[1:] = np.cumsum(self.lengths[mask])
+        return Tracks._from_sorted(
             self.image_indices[is_observation_kept],
             self.keypoint_indices[is_observation_kept],
-            cast(IntegerArray, numbers[self.track_indices[is_observation_kept]]),
+            numbers[self.track_indices[is_observation_kept]],
+            offsets,
+            self._space,
+            self._keys[is_key_kept],
+            positions[self._key_order[is_key_kept]],
         )
 
     @staticmethod

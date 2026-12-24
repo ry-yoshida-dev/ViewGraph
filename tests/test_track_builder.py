@@ -1,9 +1,132 @@
+from typing import cast
+
 import numpy as np
 import pytest
+from array_type import BoolArray, IntegerArray
 
 from view_graph import ImagePair, InconsistentTrackPolicy, TrackBuilder, ViewGraph
+from view_graph.undirected_graph import UndirectedGraph
 
-from .conftest import Scene
+from .conftest import Scene, random_graph
+
+
+def reference_tracks(
+    graph: ViewGraph[None], minimum_length: int, policy: InconsistentTrackPolicy
+) -> tuple[IntegerArray, IntegerArray, IntegerArray]:
+    """Build tracks as the first implementation did, with np.unique throughout."""
+    counts = graph.match_counts
+    images = np.concatenate(
+        [
+            np.repeat(graph.image_pairs[:, 0], counts),
+            np.repeat(graph.image_pairs[:, 1], counts),
+        ]
+    )
+    stacked = np.concatenate([pair.matches for pair in graph.pairs])
+    keypoints = np.concatenate([stacked[:, 0], stacked[:, 1]])
+    stride = int(np.max(keypoints)) + 1
+    keys, nodes = np.unique(images * stride + keypoints, return_inverse=True)
+    tracks = UndirectedGraph(len(keys), nodes.reshape(2, -1).T).component_labels()
+    node_images = keys // stride
+    _, slots, multiplicities = np.unique(
+        tracks * graph.image_count + node_images,
+        return_inverse=True,
+        return_counts=True,
+    )
+    is_conflicting = np.greater(multiplicities[slots], 1)
+    is_kept: BoolArray
+    match policy:
+        case InconsistentTrackPolicy.DISCARD_TRACK:
+            is_bad = np.zeros(int(np.max(tracks)) + 1, dtype=np.bool_)
+            is_bad[tracks[is_conflicting]] = True
+            is_kept = np.logical_not(is_bad[tracks])
+        case InconsistentTrackPolicy.DISCARD_CONFLICTING_OBSERVATIONS:
+            is_kept = np.logical_not(is_conflicting)
+        case _:
+            is_kept = np.ones(len(tracks), dtype=np.bool_)
+    slots = np.unique(tracks[is_kept] * graph.image_count + node_images[is_kept])
+    image_counts = np.bincount(slots // graph.image_count, minlength=len(tracks))
+    is_kept &= np.greater_equal(image_counts[tracks], minimum_length)
+    _, numbers = np.unique(tracks[is_kept], return_inverse=True)
+    order = np.lexsort((keys[is_kept] % stride, node_images[is_kept], numbers))
+    return (
+        node_images[is_kept][order],
+        keys[is_kept][order] % stride,
+        cast(IntegerArray, numbers[order]),
+    )
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        InconsistentTrackPolicy.DISCARD_TRACK,
+        InconsistentTrackPolicy.DISCARD_CONFLICTING_OBSERVATIONS,
+        InconsistentTrackPolicy.KEEP,
+    ],
+)
+@pytest.mark.parametrize(("seed", "minimum_length"), [(0, 2), (1, 3), (2, 2), (3, 4)])
+def test_tracks_match_the_first_implementation(
+    policy: InconsistentTrackPolicy, seed: int, minimum_length: int
+) -> None:
+    graph = random_graph(12, 40, 60, keypoint_count=150, seed=seed)
+    tracks = TrackBuilder(minimum_length, policy).build(graph)
+    images, keypoints, track_indices = reference_tracks(graph, minimum_length, policy)
+    np.testing.assert_array_equal(tracks.image_indices, images)
+    np.testing.assert_array_equal(tracks.keypoint_indices, keypoints)
+    np.testing.assert_array_equal(tracks.track_indices, track_indices)
+    assert tracks.track_indices.dtype == np.int64
+    assert tracks.image_indices.dtype == np.int64
+    assert tracks.keypoint_indices.dtype == np.int64
+
+
+def test_tracks_with_sparse_keypoint_indices() -> None:
+    graph = random_graph(6, 10, 30, keypoint_count=50, seed=4)
+    scale = 10**9
+    sparse = ViewGraph(
+        graph.image_count,
+        [
+            ImagePair(pair.first_image, pair.second_image, pair.matches * scale, None)
+            for pair in graph.pairs
+        ],
+    )
+    dense_tracks = TrackBuilder().build(graph)
+    sparse_tracks = TrackBuilder().build(sparse)
+    np.testing.assert_array_equal(
+        sparse_tracks.keypoint_indices, dense_tracks.keypoint_indices * scale
+    )
+    np.testing.assert_array_equal(
+        sparse_tracks.track_indices, dense_tracks.track_indices
+    )
+    np.testing.assert_array_equal(
+        sparse_tracks.track_indices_of(
+            sparse_tracks.image_indices, sparse_tracks.keypoint_indices
+        ),
+        sparse_tracks.track_indices,
+    )
+
+
+@pytest.mark.parametrize("policy", list(InconsistentTrackPolicy))
+def test_built_tracks_index_like_constructed_tracks(
+    policy: InconsistentTrackPolicy,
+) -> None:
+    graph = random_graph(10, 30, 50, keypoint_count=120, seed=5)
+    built = TrackBuilder(inconsistency_policy=policy).build(graph)
+    constructed = type(built)(
+        built.image_indices[::-1],
+        built.keypoint_indices[::-1],
+        built.track_indices[::-1],
+    )
+    np.testing.assert_array_equal(built.track_indices, constructed.track_indices)
+    images = np.repeat(np.arange(11), 130)
+    keypoints = np.tile(np.arange(130), 11)
+    np.testing.assert_array_equal(
+        built.track_indices_of(images, keypoints),
+        constructed.track_indices_of(images, keypoints),
+    )
+    for image in range(11):
+        for found, expected in zip(
+            built.in_image(image), constructed.in_image(image), strict=True
+        ):
+            np.testing.assert_array_equal(found, expected)
 
 
 def test_tracks_recover_the_points(scene: Scene) -> None:

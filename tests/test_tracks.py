@@ -61,6 +61,25 @@ def test_filtered_renumbers_tracks(tracks: Tracks) -> None:
         _ = tracks.filtered([1, 0, 1])
 
 
+def test_filtered_tracks_look_up_like_constructed_tracks(tracks: Tracks) -> None:
+    mask = np.array([True, False, True])
+    filtered = tracks.filtered(mask)
+    observed = mask[tracks.track_indices]
+    constructed = Tracks(
+        tracks.image_indices[observed],
+        tracks.keypoint_indices[observed],
+        np.array([0, 0, 1]),
+    )
+    images = np.repeat(np.arange(5), 11)
+    keypoints = np.tile(np.arange(11), 5)
+    np.testing.assert_array_equal(
+        filtered.track_indices_of(images, keypoints),
+        constructed.track_indices_of(images, keypoints),
+    )
+    np.testing.assert_array_equal(filtered.in_image(0)[0], [4])
+    np.testing.assert_array_equal(filtered.lengths, [2, 1])
+
+
 def test_empty_tracks() -> None:
     tracks = Tracks(*(np.empty(0, dtype=np.int64) for _ in range(3)))
     assert tracks.track_count == 0
