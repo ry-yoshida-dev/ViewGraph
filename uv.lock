@@ -7,15 +7,22 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-17T01:51:35.136827Z"
+exclude-newer = "2026-12-19T12:12:38.884282Z"
 exclude-newer-span = "P7D"
+
+[options.exclude-newer-package]
+array-type = false
 
 [[package]]
 name = "array-type"
 version = "0.1.0"
-source = { git = "https://github.com/ry-yoshida-dev/ArrayType.git#9000dfb88da405c2bff976895afdfff6a76096b4" }
+source = { registry = "https://ry-yoshida-dev.github.io/python-index/simple/" }
 dependencies = [
     { name = "numpy" },
+]
+sdist = { url = "https://github.com/ry-yoshida-dev/ArrayType/releases/download/v0.1.0/array_type-0.1.0.tar.gz", hash = "sha256:9bc450039ef8919037d5f1b4e0645434271653b32ed7a3f474f7de0b56561a71" }
+wheels = [
+    { url = "https://github.com/ry-yoshida-dev/ArrayType/releases/download/v0.1.0/array_type-0.1.0-py3-none-any.whl", hash = "sha256:c26839c63ac8108cb09531525bc6a685ef40fd974cc09f660a2e93e221598416" },
 ]
 
 [[package]]
@@ -473,7 +480,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "array-type", git = "https://github.com/ry-yoshida-dev/ArrayType.git" },
+    { name = "array-type", specifier = ">=0.1.0", index = "https://ry-yoshida-dev.github.io/python-index/simple/" },
     { name = "numpy", specifier = ">=2.2" },
 ]
 

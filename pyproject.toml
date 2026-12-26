@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=2.2",
-    "array-type @ git+https://github.com/ry-yoshida-dev/ArrayType.git",
+    "array-type>=0.1.0",
 ]
 
 [project.urls]
@@ -38,6 +38,15 @@ view_graph = ["py.typed"]
 
 [tool.uv]
 exclude-newer = "7 days"
+exclude-newer-package = {array-type = false}
+
+[[tool.uv.index]]
+name = "ry-yoshida-dev"
+url = "https://ry-yoshida-dev.github.io/python-index/simple/"
+explicit = true
+
+[tool.uv.sources]
+array-type = {index = "ry-yoshida-dev"}
 
 [dependency-groups]
 dev = [
