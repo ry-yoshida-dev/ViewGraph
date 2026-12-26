@@ -43,7 +43,6 @@ exclude-newer-package = {array-type = false}
 [[tool.uv.index]]
 name = "ry-yoshida-dev"
 url = "https://ry-yoshida-dev.github.io/python-index/simple/"
-explicit = true
 
 [tool.uv.sources]
 array-type = {index = "ry-yoshida-dev"}
