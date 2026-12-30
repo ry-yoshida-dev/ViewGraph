@@ -109,9 +109,10 @@ class UndirectedGraph:
         Label the connected components.
 
         Each round hooks every root onto the smallest root it shares an edge with,
-        then points every node straight at its root. Every root with an edge to
-        another tree takes part in a merge, so the trees of a component at least
-        halve per round: ``O(log N)`` rounds. Edges are contracted to their roots
+        then points every node straight at its root. A root that no merge of a
+        round involves is next to a smaller one afterwards and hooks in the next,
+        so the trees of a component at least halve every two rounds:
+        ``O(log N)`` rounds. Edges are contracted to their roots
         and dropped once both ends share one, so later rounds touch only the
         edges still between trees.
 
