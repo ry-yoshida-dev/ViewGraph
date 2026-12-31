@@ -137,7 +137,7 @@ class ViewGraph[G]:
             raise IndexError(
                 f"Invalid image {image}: must lie in [0, {self.image_count})."
             )
-        return self._adjacency.of(image)
+        return self._adjacency.get_neighbors(image)
 
     def component_labels(self) -> IntegerArray:
         """

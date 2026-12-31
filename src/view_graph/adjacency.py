@@ -60,7 +60,7 @@ class Adjacency:
         """Return the number of nodes N."""
         return len(self.offsets) - 1
 
-    def of(self, node: int) -> IntegerArray:
+    def get_neighbors(self, node: int) -> IntegerArray:
         """
         Return the neighbors of ``node``, ascending, as a read-only view.
 

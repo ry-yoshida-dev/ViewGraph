@@ -128,11 +128,11 @@ def test_adjacency_lists_sorted_neighbors() -> None:
     graph = UndirectedGraph(5, np.array([[3, 1], [0, 3], [1, 1], [3, 2], [0, 3]]))
     adjacency = graph.adjacency()
     np.testing.assert_array_equal(adjacency.offsets, [0, 2, 3, 4, 8, 8])
-    np.testing.assert_array_equal(adjacency.of(3), [0, 0, 1, 2])
-    np.testing.assert_array_equal(adjacency.of(1), [3])
-    assert adjacency.of(4).shape == (0,)
+    np.testing.assert_array_equal(adjacency.get_neighbors(3), [0, 0, 1, 2])
+    np.testing.assert_array_equal(adjacency.get_neighbors(1), [3])
+    assert adjacency.get_neighbors(4).shape == (0,)
     with pytest.raises(IndexError):
-        _ = adjacency.of(5)
+        _ = adjacency.get_neighbors(5)
 
 
 @pytest.mark.parametrize("seed", range(4))
