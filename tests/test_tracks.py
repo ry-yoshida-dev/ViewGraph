@@ -106,3 +106,12 @@ def test_tracks_reject_invalid_input(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         _ = Tracks(np.asarray(images), np.asarray(keypoints), np.asarray(track_indices))
+
+
+def test_tracks_reject_indices_that_are_not_integers() -> None:
+    zero = np.array([0])
+    for position, name in enumerate(("image", "keypoint", "track")):
+        arrays = [zero, zero, zero]
+        arrays[position] = np.array([0.5])
+        with pytest.raises(ValueError, match=f"{name} indices: must be integers"):
+            _ = Tracks(*arrays)

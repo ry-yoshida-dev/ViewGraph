@@ -262,3 +262,16 @@ def test_spanning_forest_rejects_invalid_weights() -> None:
         _ = graph.maximum_spanning_forest([1.0, 2.0])
     with pytest.raises(ValueError, match="finite"):
         _ = graph.maximum_spanning_forest([np.nan])
+
+
+def test_adjacency_is_read_only() -> None:
+    adjacency = UndirectedGraph(3, np.array([[0, 1], [1, 2]])).adjacency()
+    assert adjacency.node_count == 3
+    assert not adjacency.offsets.flags.writeable
+    assert not adjacency.get_neighbors(1).flags.writeable
+
+
+def test_edge_triangle_counts_reject_more_nodes_than_pair_keys() -> None:
+    graph = UndirectedGraph(2**32, np.array([[0, 1]]))
+    with pytest.raises(ValueError, match="too many"):
+        _ = graph.edge_triangle_counts()
